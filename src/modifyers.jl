@@ -210,3 +210,78 @@ get_fwd_val(val::BoundedSoftMaxH) = val.lower .+ (val.upper - val.lower) .* sigm
 get_fwd_val(val::BoundedSoftMaxH, id, fit, non_fit) = val.lower .+ (val.upper - val.lower) .* sigmoid_hyperbolic.(get_fwd_val(val.data, id, fit, non_fit))
 
 get_inv_val(val::BoundedSoftMaxH, fct=identity) = get_inv_val(val.data, (x) -> sigmoid_hyperbolic_inv.((fct.(x) .- val.lower) ./ (val.upper - val.lower)))
+
+#### Box bounds (for bound-constrained optimizers such as `VMLMB`)
+export Bounded, NonNeg, get_bounds
+
+"""
+    Bounded(data, lower=-Inf, upper=Inf)
+
+Marks a parameter as bounded, `lower ≤ p ≤ upper` (numbers, or arrays of the size of `data`).
+Unlike `Positive` or `BoundedSoftMax`, the parameter is *not* reparameterized: the optimizer works
+on `p` itself, so a value can sit exactly on a bound and leave it again (the gradient of `x²`
+vanishes at 0, so a `Positive` value at zero is stuck). The bounds are only respected by a
+bound-constrained optimizer, i.e. `optimizer=VMLMB()` in [`optimize_model`](@ref), which collects
+them with [`get_bounds`](@ref); other optimizers ignore them. `Bounded` must be the outermost
+modifier apart from `Fixed` (the bounds refer to the optimizer variable).
+"""
+struct Bounded{T,L,U} <: Modificator
+    data::T
+    lower::L
+    upper::U
+end
+Bounded(data) = Bounded(data, -Inf, Inf)
+
+"""
+    NonNeg(data)
+
+Shorthand for `Bounded(data, 0, Inf)`: a non-negative parameter for bound-constrained optimizers.
+"""
+NonNeg(data) = Bounded(data, 0, Inf)
+
+is_fixed(val::Bounded) = is_fixed(val.data)
+get_val(val::Bounded) = get_val(val.data)
+get_fwd_val(val::Bounded) = get_fwd_val(val.data)
+get_fwd_val(val::Bounded, id, fit, non_fit) = get_fwd_val(val.data, id, fit, non_fit)
+# the start value (the optimizer variable, after the inner modifiers' inverses) is clamped into the bounds
+function get_inv_val(val::Bounded, fct=identity)
+    x = get_inv_val(val.data, fct)
+    return clamp.(x, _bnd(val.lower, x), _bnd(val.upper, x))
+end
+
+_bnd(b::Real, x) = convert(eltype(x), b)
+_bnd(b::AbstractArray, x) = b
+
+_lower(val) = -Inf
+_upper(val) = Inf
+_lower(val::Bounded) = val.lower
+_upper(val::Bounded) = val.upper
+
+"""
+    get_bounds(params, fit_params)
+
+The lower and upper bounds of the fit parameters `fit_params` (the first return value of
+[`create_forward`](@ref) for the parameters `params`), as two arrays shaped like `fit_params`:
+the bounds of [`Bounded`](@ref) parameters, `-Inf`/`Inf` for all others.
+"""
+function get_bounds(params, fit_params)
+    T = eltype(fit_params)
+    lower = similar(fit_params); fill!(lower, T(-Inf))
+    upper = similar(fit_params); fill!(upper, T(Inf))
+    for key in keys(fit_params)
+        val = params[key]
+        lo = _lower(val); hi = _upper(val)
+        _set_bound!(lower, key, lo)
+        _set_bound!(upper, key, hi)
+    end
+    return lower, upper
+end
+function _set_bound!(ca, key, b)
+    dst = getproperty(ca, key)
+    if dst isa AbstractArray
+        b isa AbstractArray ? (dst .= b) : fill!(dst, eltype(dst)(b))
+    else   # a scalar parameter
+        setproperty!(ca, key, eltype(ca)(b isa AbstractArray ? only(b) : b))
+    end
+    return ca
+end

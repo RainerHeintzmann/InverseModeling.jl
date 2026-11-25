@@ -14,6 +14,7 @@ include("modeling_core.jl")
 include("model_gauss.jl")
 include("modifyers.jl")
 include("optimizers.jl")
+include("vmlmb.jl")
 
 # Optional: Dual-aware FFT/IFFT/BFFT for CuArrays (for forward-over-reverse HVP)
 # try

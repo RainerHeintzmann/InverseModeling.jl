@@ -122,12 +122,20 @@ Other options such as `store_trace=true` can be provided and will be passed to `
 + `loss_fct`        : the loss function to optimize
 + `start_vals`      : the set of parameters over which the optimization is performed
 + `iterations`      : number of iterations to perform (default: 100). This is provided via the `Optim.Options` stucture.
-+ `optimizer=LBFGS()`: the optimizer to use
++ `optimizer=LBFGS()`: the optimizer to use. `VMLMB()` minimizes subject to `lower ≤ x ≤ upper`
+                      (keywords `lower`, `upper`: numbers or arrays shaped like `start_vals`;
+                      `callback(state)` as in [`vmlmb_optimizer`](@ref)).
 
 #returns
-the result as provided by Optim.optimize()
+the result as provided by Optim.optimize() (for `VMLMB`, see [`vmlmb_optimizer`](@ref))
 """
-function optimize_model(loss_fct::Function, start_vals; iterations=100, optimizer=LBFGS(), optimize=Optim.optimize, kwargs...)
+function optimize_model(loss_fct::Function, start_vals; iterations=100, optimizer=LBFGS(), optimize=Optim.optimize,
+                        lower=-Inf, upper=Inf, kwargs...)
+    if optimizer isa VMLMB   # bound-constrained L-BFGS (bounds `lower`/`upper`), not an Optim.jl solver
+        cb = get(kwargs, :callback, nothing)
+        return vmlmb_optimizer(; lower=lower, upper=upper, callback=cb, opt=optimizer)(
+            nothing, start_vals, optimizer, (iterations=iterations,), loss_fct)
+    end
     optim_options = Optim.Options(;iterations=iterations, kwargs...)
 
     function fg!(F, G, vec)
@@ -189,7 +197,11 @@ function optimize_model(start_val::NamedTuple, fwd_model::Function, meas, loss_t
         end
     else
         # ── full-batch optimization ──
-        if optimizer isa Function
+        if optimizer isa VMLMB   # bounds from the `Bounded`/`NonNeg` parameters
+            lower, upper = get_bounds(start_val, start_vals)
+            optim_res = InverseModeling.optimize_model(loss(meas, forward, loss_type, bg), start_vals; iterations=iterations,
+                                                       optimizer=optimizer, lower=lower, upper=upper, kwargs...)
+        elseif optimizer isa Function
             optim_res = InverseModeling.optimize_model(loss(meas, forward, loss_type, bg), start_vals; iterations=iterations, optimize=optimizer, store_trace=store_trace, kwargs...)
         else
             optim_res = InverseModeling.optimize_model(loss(meas, forward, loss_type, bg), start_vals; iterations=iterations, optimizer=optimizer, store_trace=store_trace, kwargs...)
