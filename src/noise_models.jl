@@ -152,13 +152,42 @@ AnscombeContinued() = AnscombeContinued(3 / 8, 1e-4)
 
 _cont_model(fwd, bg) = iszero(bg) ? fwd : fwd .+ bg
 
+# CPU arrays of equal size: value and gradient in one multithreaded pass (the broadcasts are
+# single-threaded and dominated a CPU fit); other arrays (GPU) use broadcasts.
+_fused_ok(μ, data) = μ isa Array && data isa Array && size(μ) == size(data)
+function _threaded_val_grad(valf::F, gradf::G, μ::Array, data::Array, args...; grad::Bool=true) where {F,G}
+    n = length(μ)
+    g = grad ? similar(μ) : μ
+    nt = clamp(n ÷ 32768, 1, Threads.nthreads())
+    parts = zeros(Float64, nt)
+    Threads.@threads :static for c in 1:nt
+        lo = div((c - 1) * n, nt) + 1
+        hi = div(c * n, nt)
+        acc = 0.0
+        @inbounds for i in lo:hi
+            m = μ[i]; y = data[i]
+            acc += valf(m, y, args...)
+            grad && (g[i] = gradf(m, y, args...))
+        end
+        parts[c] = acc
+    end
+    return sum(parts), g
+end
+_scaled(Δ, g) = isone(Δ) ? g : g .* Δ
+
 function (l::PoissonContinued)(data, fwd, bg=0)
     T = eltype(fwd)
-    return sum(_pc_val.(_cont_model(fwd, bg), data, T(l.ε)))
+    μ = _cont_model(fwd, bg)
+    _fused_ok(μ, data) && return T(first(_threaded_val_grad(_pc_val, _pc_grad, μ, data, T(l.ε); grad=false)))
+    return sum(_pc_val.(μ, data, T(l.ε)))
 end
 function ChainRulesCore.rrule(l::PoissonContinued, data, fwd, bg)
     T = eltype(fwd)
     μ = _cont_model(fwd, bg)
+    if _fused_ok(μ, data)
+        v, g = _threaded_val_grad(_pc_val, _pc_grad, μ, data, T(l.ε))
+        return T(v), Δ -> (NoTangent(), NoTangent(), _scaled(T(unthunk(Δ)), g), NoTangent())
+    end
     y = sum(_pc_val.(μ, data, T(l.ε)))
     pb(Δ) = (NoTangent(), NoTangent(), T(unthunk(Δ)) .* _pc_grad.(μ, data, T(l.ε)), NoTangent())
     return y, pb
@@ -167,11 +196,17 @@ ChainRulesCore.rrule(l::PoissonContinued, data, fwd) = ChainRulesCore.rrule(l, d
 
 function (l::AnscombeContinued)(data, fwd, bg=0)
     T = eltype(fwd)
-    return sum(_ac_val.(_cont_model(fwd, bg), data, T(l.b), T(l.ε)))
+    μ = _cont_model(fwd, bg)
+    _fused_ok(μ, data) && return T(first(_threaded_val_grad(_ac_val, _ac_grad, μ, data, T(l.b), T(l.ε); grad=false)))
+    return sum(_ac_val.(μ, data, T(l.b), T(l.ε)))
 end
 function ChainRulesCore.rrule(l::AnscombeContinued, data, fwd, bg)
     T = eltype(fwd)
     μ = _cont_model(fwd, bg)
+    if _fused_ok(μ, data)
+        v, g = _threaded_val_grad(_ac_val, _ac_grad, μ, data, T(l.b), T(l.ε))
+        return T(v), Δ -> (NoTangent(), NoTangent(), _scaled(T(unthunk(Δ)), g), NoTangent())
+    end
     y = sum(_ac_val.(μ, data, T(l.b), T(l.ε)))
     pb(Δ) = (NoTangent(), NoTangent(), T(unthunk(Δ)) .* _ac_grad.(μ, data, T(l.b), T(l.ε)), NoTangent())
     return y, pb
