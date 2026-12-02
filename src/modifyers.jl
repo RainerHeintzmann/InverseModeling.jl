@@ -49,7 +49,9 @@ is_fixed(val::Normalize) = is_fixed(val.data)
 get_val(val::Normalize) = get_val(val.data) # to strip off the properties
 get_fwd_val(val::Normalize) = get_fwd_val(val.data) .* val.factor
 get_fwd_val(val::Normalize, id, fit, non_fit) = get_fwd_val(val.data, id, fit, non_fit) .* val.factor
-get_inv_val(val::Normalize, fct=identity) = get_inv_val(val.data, (x)->fct.(x)./ val.factor) 
+# the closures capture only the scalar fields, not `val` (its data may be a CuArray, which a GPU
+# broadcast kernel cannot take as part of a captured argument: KernelError "non-bitstype argument")
+get_inv_val(val::Normalize, fct=identity) = (f = val.factor; get_inv_val(val.data, (x)->fct.(x) ./ f))
 
 ## helper function for ClampSum
 function clamp_sum(val)
@@ -153,7 +155,8 @@ get_val(val::BoundedSoftMax) = get_val(val.data)
 get_fwd_val(val::BoundedSoftMax) = val.lower .+ (val.upper - val.lower) .* sigmoid.(get_fwd_val(val.data))
 get_fwd_val(val::BoundedSoftMax, id, fit, non_fit) = val.lower .+ (val.upper - val.lower) .* sigmoid.(get_fwd_val(val.data, id, fit, non_fit))
 
-get_inv_val(val::BoundedSoftMax, fct=identity) = get_inv_val(val.data, (x) -> logit.((fct.(x) .- val.lower) ./ (val.upper - val.lower)))
+get_inv_val(val::BoundedSoftMax, fct=identity) = (lo = val.lower; hi = val.upper;
+    get_inv_val(val.data, (x) -> logit.((fct.(x) .- lo) ./ (hi - lo))))
 
 
 #### Hyperbolic Versions of Positive and BoundedSoftMax:
@@ -209,7 +212,8 @@ get_val(val::BoundedSoftMaxH) = get_val(val.data)
 get_fwd_val(val::BoundedSoftMaxH) = val.lower .+ (val.upper - val.lower) .* sigmoid_hyperbolic.(get_fwd_val(val.data))
 get_fwd_val(val::BoundedSoftMaxH, id, fit, non_fit) = val.lower .+ (val.upper - val.lower) .* sigmoid_hyperbolic.(get_fwd_val(val.data, id, fit, non_fit))
 
-get_inv_val(val::BoundedSoftMaxH, fct=identity) = get_inv_val(val.data, (x) -> sigmoid_hyperbolic_inv.((fct.(x) .- val.lower) ./ (val.upper - val.lower)))
+get_inv_val(val::BoundedSoftMaxH, fct=identity) = (lo = val.lower; hi = val.upper;
+    get_inv_val(val.data, (x) -> sigmoid_hyperbolic_inv.((fct.(x) .- lo) ./ (hi - lo))))
 
 #### Box bounds (for bound-constrained optimizers such as `VMLMB`)
 export Bounded, NonNeg, get_bounds
